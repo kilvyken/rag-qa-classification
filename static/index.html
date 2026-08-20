@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG 智能文本问答与分类系统</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(135deg, #f5f7fa 0%, #eef1f6 100%);
+    min-height: 100vh; color: #2c3e50; padding: 24px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 26px; text-align: center; margin-bottom: 6px; }
+  .sub { text-align: center; color: #7f8c8d; font-size: 14px; margin-bottom: 24px; }
+  .tabs { display: flex; gap: 12px; justify-content: center; margin-bottom: 20px; }
+  .tab {
+    padding: 10px 28px; border: none; border-radius: 24px; cursor: pointer;
+    font-size: 15px; background: #fff; color: #5a6b7b; box-shadow: 0 2px 8px rgba(0,0,0,.06);
+    transition: all .2s;
+  }
+  .tab.active { background: #4f7cff; color: #fff; box-shadow: 0 4px 14px rgba(79,124,255,.4); }
+  .panel { display: none; background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 6px 20px rgba(0,0,0,.06); }
+  .panel.active { display: block; }
+  textarea {
+    width: 100%; min-height: 110px; padding: 14px; border: 1px solid #e3e8ee;
+    border-radius: 12px; font-size: 15px; resize: vertical; font-family: inherit; color: #2c3e50;
+  }
+  textarea:focus { outline: none; border-color: #4f7cff; }
+  .btn {
+    margin-top: 14px; padding: 11px 30px; border: none; border-radius: 24px; cursor: pointer;
+    font-size: 15px; background: #4f7cff; color: #fff; transition: all .2s;
+  }
+  .btn:hover { background: #3b66e6; }
+  .btn:disabled { background: #b8c4e0; cursor: not-allowed; }
+  .result { margin-top: 20px; display: none; }
+  .result.show { display: block; }
+  .answer-box { background: #f8faff; border-radius: 12px; padding: 16px; line-height: 1.7; font-size: 15px; }
+  .sources { margin-top: 14px; }
+  .sources h4 { font-size: 14px; color: #5a6b7b; margin-bottom: 8px; }
+  .source-item {
+    background: #f4f7fb; border-left: 3px solid #4f7cff; border-radius: 6px;
+    padding: 10px 14px; margin-bottom: 8px; font-size: 13px; color: #5a6b7b; line-height: 1.6;
+  }
+  .label-badge { display: inline-block; background: #4f7cff; color: #fff; border-radius: 20px; padding: 6px 18px; font-size: 16px; }
+  .proba-list { margin-top: 16px; }
+  .proba-row { display: flex; align-items: center; margin-bottom: 10px; font-size: 14px; }
+  .proba-name { width: 90px; color: #5a6b7b; }
+  .proba-bar { flex: 1; height: 22px; background: #eef1f6; border-radius: 11px; overflow: hidden; }
+  .proba-fill { height: 100%; background: linear-gradient(90deg, #4f7cff, #7ea0ff); border-radius: 11px; transition: width .5s; }
+  .proba-val { width: 80px; text-align: right; color: #2c3e50; }
+  .loading { color: #7f8c8d; font-size: 14px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RAG 智能文本问答与分类系统</h1>
+  <div class="sub">基于检索增强生成 + 传统机器学习的文本智能处理平台</div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('qa')">智能问答</button>
+    <button class="tab" onclick="switchTab('cls')">文本分类</button>
+  </div>
+
+  <div id="qa" class="panel active">
+    <textarea id="qa-input" placeholder="请输入你的问题，例如：专业版套餐多少钱一个月？"></textarea>
+    <button class="btn" id="qa-btn" onclick="doQA()">提问</button>
+    <div class="loading" id="qa-loading" style="display:none">正在检索并生成答案...</div>
+    <div class="result" id="qa-result">
+      <div class="answer-box" id="qa-answer"></div>
+      <div class="sources">
+        <h4>引用来源</h4>
+        <div id="qa-sources"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="cls" class="panel">
+    <textarea id="cls-input" placeholder="请输入待分类的文本，例如：页面一直打不开显示连接超时"></textarea>
+    <button class="btn" id="cls-btn" onclick="doClassify()">分类</button>
+    <div class="loading" id="cls-loading" style="display:none">正在分类...</div>
+    <div class="result" id="cls-result">
+      <div class="label-badge" id="cls-label"></div>
+      <div class="proba-list" id="cls-proba"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((t, i) => {
+    t.classList.toggle('active', (name === 'qa' && i === 0) || (name === 'cls' && i === 1));
+  });
+  document.getElementById('qa').classList.toggle('active', name === 'qa');
+  document.getElementById('cls').classList.toggle('active', name === 'cls');
+}
+
+async function doQA() {
+  const q = document.getElementById('qa-input').value.trim();
+  if (!q) return;
+  const btn = document.getElementById('qa-btn');
+  const loading = document.getElementById('qa-loading');
+  const result = document.getElementById('qa-result');
+  btn.disabled = true; loading.style.display = 'block'; result.classList.remove('show');
+  try {
+    const resp = await fetch('/api/qa', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({question: q, top_k: 3})
+    });
+    const data = await resp.json();
+    document.getElementById('qa-answer').innerText = data.answer || '未获取到答案';
+    const sources = document.getElementById('qa-sources');
+    sources.innerHTML = '';
+    (data.sources || []).forEach((s, i) => {
+      const div = document.createElement('div');
+      div.className = 'source-item';
+      div.innerHTML = '<b>[' + (i + 1) + ']</b> ' + s;
+      sources.appendChild(div);
+    });
+    result.classList.add('show');
+  } catch (e) {
+    alert('请求失败，请确认后端已启动：' + e.message);
+  } finally {
+    btn.disabled = false; loading.style.display = 'none';
+  }
+}
+
+async function doClassify() {
+  const t = document.getElementById('cls-input').value.trim();
+  if (!t) return;
+  const btn = document.getElementById('cls-btn');
+  const loading = document.getElementById('cls-loading');
+  const result = document.getElementById('cls-result');
+  btn.disabled = true; loading.style.display = 'block'; result.classList.remove('show');
+  try {
+    const resp = await fetch('/api/classify', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: t})
+    });
+    const data = await resp.json();
+    document.getElementById('cls-label').innerText = '分类结果：' + data.label;
+    const proba = document.getElementById('cls-proba');
+    proba.innerHTML = '';
+    (data.probabilities || []).forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'proba-row';
+      row.innerHTML =
+        '<span class="proba-name">' + p[0] + '</span>' +
+        '<span class="proba-bar"><span class="proba-fill" style="width:' + (p[1] * 100) + '%"></span></span>' +
+        '<span class="proba-val">' + (p[1] * 100).toFixed(1) + '%</span>';
+      proba.appendChild(row);
+    });
+    result.classList.add('show');
+  } catch (e) {
+    alert('请求失败，请确认后端已启动：' + e.message);
+  } finally {
+    btn.disabled = false; loading.style.display = 'none';
+  }
+}
+</script>
+</body>
+</html>
